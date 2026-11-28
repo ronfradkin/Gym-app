@@ -156,6 +156,7 @@ function bestSet(name) {
 let state = loadState();
 let draft = loadDraft();
 let tab = 'log';
+let showDayList = false; // true when the user backed out of an in-progress workout
 let progName = null;
 let progMetric = 'volume';
 
@@ -164,7 +165,7 @@ let progMetric = 'volume';
 function render() {
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   const view = $('#view');
-  if (tab === 'log') view.innerHTML = draft ? renderSession() : renderLogHome();
+  if (tab === 'log') view.innerHTML = draft && !showDayList ? renderSession() : renderLogHome();
   else if (tab === 'program') view.innerHTML = renderProgram();
   else if (tab === 'progress') view.innerHTML = renderProgress();
   else view.innerHTML = renderData();
@@ -177,6 +178,15 @@ function renderLogHome() {
     return s ? 'last ' + fmtDate(s.date) : 'not done yet';
   };
   let h = '<h1>Log workout</h1>';
+  const draftDay = draft && findDay(draft.dayId);
+  if (draftDay) {
+    h += `<section class="card resume">
+      <div><b>${esc(draftDay.name)}</b> <span class="muted small">· in progress</span></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" data-act="resume">Continue</button>
+        <button class="btn danger" data-act="discard">Discard</button>
+      </div></section>`;
+  }
   if (!state.days.length) {
     h += `<div class="card empty">No workout days yet.<br><br><button class="btn primary" data-act="tab" data-tab="program">Set up your program</button></div>`;
   } else {
@@ -199,6 +209,10 @@ function renderLogHome() {
   return h;
 }
 
+function draftHasData() {
+  return !!draft && Object.values(draft.values).some((rows) => rows.some((r) => String(r.kg).trim() || String(r.reps).trim()));
+}
+
 function draftRows(ex) {
   const rows = draft.values[ex.id] || (draft.values[ex.id] = []);
   while (rows.length < ex.sets) rows.push({ kg: '', reps: '' });
@@ -209,7 +223,8 @@ function renderSession() {
   const day = state.days.find((d) => d.id === draft.dayId);
   if (!day) { draft = null; saveDraft(); return renderLogHome(); }
   const exercises = day.exercises.filter((e) => e.name.trim());
-  let h = `<div class="session-head"><h1>${esc(day.name)}</h1>
+  let h = `<button class="back" data-act="back">‹ Workouts</button>
+  <div class="session-head"><h1>${esc(day.name)}</h1>
     <input type="date" data-field="draft-date" value="${esc(draft.date)}" aria-label="Session date"></div>`;
   if (!exercises.length) h += '<div class="card empty">This day has no exercises. Add some in Program.</div>';
   for (const ex of exercises) {
@@ -415,6 +430,9 @@ const actions = {
   start(b) {
     const day = findDay(b.dataset.id);
     if (!day) return;
+    showDayList = false;
+    if (draft && draft.dayId === day.id) { render(); window.scrollTo(0, 0); return; }
+    if (draftHasData() && !confirm(`You have an unsaved ${findDay(draft.dayId)?.name || ''} workout. Discard it and start ${day.name}?`)) return;
     draft = { dayId: day.id, date: todayISO(), values: {} };
     day.exercises.forEach((ex) => draftRows(ex));
     saveDraft(); render(); window.scrollTo(0, 0);
@@ -432,9 +450,15 @@ const actions = {
     draftRows(ex);
     saveDraft(); render();
   },
+  back() {
+    if (draftHasData()) showDayList = true; // keep it; offer "Continue" on the list
+    else { draft = null; saveDraft(); }
+    render(); window.scrollTo(0, 0);
+  },
+  resume() { showDayList = false; render(); window.scrollTo(0, 0); },
   discard() {
-    if (!confirm('Discard this workout? Entered sets will be lost.')) return;
-    draft = null; saveDraft(); render();
+    if (draftHasData() && !confirm('Discard this workout? Entered sets will be lost.')) return;
+    draft = null; showDayList = false; saveDraft(); render();
   },
   'save-session'() {
     const day = findDay(draft.dayId);
