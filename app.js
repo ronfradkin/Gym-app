@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 9;
+const APP_VERSION = 10;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -185,16 +185,20 @@ function render() {
   updateScrollLock();
 }
 
-// The Data tab never scrolls. (Fallback: if a very small screen can't fit it, allow scrolling so no button is cut off.)
+// A page that fits on the screen stays still; a longer page scrolls with the natural bounce.
+// While typing, never lock, so the keyboard can always bring the field into view.
 function updateScrollLock() {
   const root = document.documentElement;
   root.classList.remove('no-scroll');
-  if (tab === 'data' && root.scrollHeight <= window.innerHeight + 1) {
+  const typing = document.activeElement && document.activeElement.matches('input, select, textarea');
+  if (!typing && root.scrollHeight <= window.innerHeight + 1) {
     window.scrollTo(0, 0);
     root.classList.add('no-scroll');
   }
 }
 window.addEventListener('resize', updateScrollLock);
+document.addEventListener('focusin', updateScrollLock);
+document.addEventListener('focusout', () => setTimeout(updateScrollLock, 50));
 
 function renderLogHome() {
   const recent = sortedSessions().reverse();
