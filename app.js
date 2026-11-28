@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -315,18 +315,19 @@ function renderProgram() {
         <button class="icon" data-act="day-down" data-day="${d.id}" ${di === state.days.length - 1 ? 'disabled' : ''} aria-label="Move day down">↓</button>
         <button class="icon del" data-act="day-del" data-day="${d.id}" aria-label="Delete day">✕</button>
       </div>`;
-    d.exercises.forEach((ex, ei) => {
-      h += `<div class="ex-item">
+    d.exercises.forEach((ex) => {
+      h += `<div class="ex-item" data-ex="${ex.id}">
+        <div class="handle" data-day="${d.id}" aria-label="Hold and drag to reorder" title="Hold and drag to reorder">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div>
+        <div class="ex-body">
         <input type="text" data-field="ex-name" data-day="${d.id}" data-ex="${ex.id}" value="${esc(ex.name)}" placeholder="Exercise name" aria-label="Exercise name">
         <div class="nums">
           <label>Sets <input type="text" inputmode="numeric" pattern="[0-9]*" data-field="ex-sets" data-day="${d.id}" data-ex="${ex.id}" value="${ex.sets}"></label>
           <span class="times" aria-hidden="true">×</span>
           <label>Reps <input type="text" inputmode="numeric" pattern="[0-9]*" data-field="ex-reps" data-day="${d.id}" data-ex="${ex.id}" value="${ex.reps}"></label>
           <span class="spacer"></span>
-          <button class="icon" data-act="ex-up" data-day="${d.id}" data-ex="${ex.id}" ${ei === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
-          <button class="icon" data-act="ex-down" data-day="${d.id}" data-ex="${ex.id}" ${ei === d.exercises.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
           <button class="icon del" data-act="ex-del" data-day="${d.id}" data-ex="${ex.id}" aria-label="Delete exercise">✕</button>
-        </div>
+        </div></div>
       </div>`;
     });
     h += `<button class="btn block" data-act="ex-add" data-day="${d.id}" style="margin-top:6px">+ Add exercise</button></section>`;
@@ -723,9 +724,100 @@ document.addEventListener('change', (e) => {
   if (ex) t.value = t.dataset.field === 'ex-sets' ? ex.sets : ex.reps;
 });
 
-/* ---------- Navigation: animations, swipe back, history ---------- */
+/* ---------- Drag to reorder exercises (Program tab) ---------- */
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+let drag = null;
+
+document.addEventListener('pointerdown', (e) => {
+  const handle = e.target.closest('.handle');
+  if (!handle || drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  e.preventDefault();
+  const item = handle.closest('.ex-item');
+  const items = [...item.parentElement.querySelectorAll(':scope > .ex-item')];
+  const sy = window.scrollY;
+  drag = {
+    handle, item, items,
+    from: items.indexOf(item), to: items.indexOf(item),
+    dayId: handle.dataset.day,
+    pointerId: e.pointerId,
+    startY: e.clientY + sy,
+    startScroll: sy,
+    lastY: e.clientY,
+    height: item.getBoundingClientRect().height,
+    centers: items.map((el) => { const r = el.getBoundingClientRect(); return r.top + sy + r.height / 2; }),
+  };
+  try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  item.classList.add('lifting');
+  items.forEach((el) => { if (el !== item) el.classList.add('shifting'); });
+  if (navigator.vibrate) navigator.vibrate(10);
+  drag.raf = requestAnimationFrame(dragTick);
+});
+
+function dragUpdate() {
+  const d = drag;
+  const c = d.centers;
+  let dy = d.lastY + window.scrollY - d.startY;
+  dy = Math.max(c[0] - c[d.from] - d.height / 2, Math.min(c[c.length - 1] - c[d.from] + d.height / 2, dy));
+  d.item.style.transform = `translateY(${dy}px) scale(1.02)`;
+  const center = c[d.from] + dy;
+  let to = d.from;
+  d.items.forEach((el, i) => {
+    let shift = 0;
+    if (i > d.from && c[i] < center) { shift = -d.height; to++; }
+    if (i < d.from && c[i] > center) { shift = d.height; to--; }
+    if (i !== d.from) el.style.transform = shift ? `translateY(${shift}px)` : '';
+  });
+  if (to !== d.to && navigator.vibrate) navigator.vibrate(5);
+  d.to = to;
+}
+
+// Keeps the dragged item under the finger and scrolls when it nears the top or bottom.
+function dragTick() {
+  if (!drag) return;
+  const top = 70, bottom = window.innerHeight - 120;
+  const startClientY = drag.startY - drag.startScroll;
+  // Only scroll once the finger has actually moved toward that edge.
+  if (drag.lastY < top && drag.lastY < startClientY - 20) window.scrollBy(0, -Math.ceil((top - drag.lastY) / 5));
+  else if (drag.lastY > bottom && drag.lastY > startClientY + 20) window.scrollBy(0, Math.ceil((drag.lastY - bottom) / 5));
+  dragUpdate();
+  drag.raf = requestAnimationFrame(dragTick);
+}
+
+document.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  e.preventDefault();
+  drag.lastY = e.clientY;
+}, { passive: false });
+
+function dragEnd(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = drag; drag = null;
+  cancelAnimationFrame(d.raf);
+  const oldTop = d.item.getBoundingClientRect().top;
+  const day = findDay(d.dayId);
+  if (day && d.to !== d.from) {
+    const [moved] = day.exercises.splice(d.from, 1);
+    day.exercises.splice(d.to, 0, moved);
+    touchDay(day);
+    persist();
+  }
+  const id = d.item.dataset.ex;
+  render();
+  // Let the item settle into its new slot.
+  const placed = document.querySelector(`.ex-item[data-ex="${id}"]`);
+  if (placed && placed.animate && !reduceMotion.matches) {
+    const delta = oldTop - placed.getBoundingClientRect().top;
+    placed.animate([{ transform: `translateY(${delta}px) scale(1.02)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+  }
+}
+document.addEventListener('pointerup', dragEnd);
+document.addEventListener('pointercancel', dragEnd);
+
+/* ---------- Navigation: animations, swipe back, history ---------- */
+
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
 // dir 1 = going forward (new screen comes from the right), -1 = going back
