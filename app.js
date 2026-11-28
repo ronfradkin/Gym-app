@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -182,7 +182,19 @@ function render() {
   else if (tab === 'program') view.innerHTML = renderProgram();
   else if (tab === 'progress') view.innerHTML = renderProgress();
   else view.innerHTML = renderData();
+  updateScrollLock();
 }
+
+// The Data tab never scrolls. (Fallback: if a very small screen can't fit it, allow scrolling so no button is cut off.)
+function updateScrollLock() {
+  const root = document.documentElement;
+  root.classList.remove('no-scroll');
+  if (tab === 'data' && root.scrollHeight <= window.innerHeight + 1) {
+    window.scrollTo(0, 0);
+    root.classList.add('no-scroll');
+  }
+}
+window.addEventListener('resize', updateScrollLock);
 
 function renderLogHome() {
   const recent = sortedSessions().reverse();
@@ -441,27 +453,21 @@ function renderData() {
   const hasSample = state.days.some((d) => d.sample) || state.sessions.some((s) => s.sample);
   return `<h1>Data</h1>
     <section class="card stack">
-      <h3>Backup</h3>
-      <p class="muted small">Your data lives only in this browser on this device. On iPhone, the home-screen app and Safari keep <b>separate</b> data. Export a backup now and then, and import it to restore or move to another device.</p>
-      <p class="small"><b>Last backup:</b> ${lastBackupLabel()}</p>
+      <div class="data-head"><h3>Backup</h3><span class="small">Last: ${lastBackupLabel()}</span></div>
+      <p class="muted small">Saved only on this phone. The home-screen app and Safari keep separate data, so export a backup now and then.</p>
       <div class="row">
         <button class="btn primary" data-act="export">Export JSON</button>
         <button class="btn" data-act="import">Import JSON</button>
       </div>
     </section>
     <section class="card stack">
-      <h3>Sample data</h3>
-      <p class="muted small">${hasSample
-        ? 'The app came with a sample Push/Pull/Legs program and six weeks of example sessions. Remove them when you\'re ready to start. Sample days you have edited are kept.'
-        : 'Load the example program and sessions to explore the app.'}</p>
-      ${hasSample
-        ? '<button class="btn block danger" data-act="clear-sample">Remove sample data</button>'
-        : '<button class="btn block" data-act="load-sample">Load sample data</button>'}
-    </section>
-    <section class="card stack">
-      <h3>Reset</h3>
-      <p class="muted small">${state.days.length} workout days · ${state.sessions.length} sessions saved.</p>
-      <button class="btn block danger" data-act="erase">Erase all data</button>
+      <div class="data-head"><h3>Manage</h3><span class="muted small">${state.days.length} days · ${state.sessions.length} sessions</span></div>
+      <div class="row">
+        ${hasSample
+          ? '<button class="btn danger" data-act="clear-sample">Remove sample</button>'
+          : '<button class="btn" data-act="load-sample">Load sample</button>'}
+        <button class="btn danger" data-act="erase">Erase all</button>
+      </div>
     </section>
     <p class="muted small" style="text-align:center">Version ${APP_VERSION}</p>`;
 }
@@ -604,7 +610,7 @@ const actions = {
   },
   import() { $('#importFile').value = ''; $('#importFile').click(); },
   'clear-sample'() {
-    if (!confirm('Remove the sample program and sample sessions?')) return;
+    if (!confirm('Remove the sample program and sample sessions? Sample days you have edited are kept.')) return;
     state.days = state.days.filter((d) => !d.sample);
     state.sessions = state.sessions.filter((s) => !s.sample);
     if (draft && !findDay(draft.dayId)) { draft = null; saveDraft(); }
