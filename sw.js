@@ -1,5 +1,5 @@
 // Offline support: network first (so updates show up), cached copy when offline.
-const CACHE = 'workouts-v3';
+const CACHE = 'workouts-v4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -16,7 +16,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000));
   e.respondWith(
-    Promise.race([fetch(e.request), timeout])
+    Promise.race([fetch(e.request, { cache: 'no-store' }), timeout]) // skip the HTTP cache so updates arrive
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

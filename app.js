@@ -2,6 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
+const APP_VERSION = 4;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -440,7 +441,8 @@ function renderData() {
       <h3>Reset</h3>
       <p class="muted small">${state.days.length} workout days · ${state.sessions.length} sessions saved.</p>
       <button class="btn block danger" data-act="erase">Erase all data</button>
-    </section>`;
+    </section>
+    <p class="muted small" style="text-align:center">Version ${APP_VERSION}</p>`;
 }
 
 /* ---------- Actions ---------- */
@@ -460,19 +462,19 @@ function focusLast(selector) {
 
 const actions = {
   tab(b) { tab = b.dataset.tab; viewSessionId = null; render(); window.scrollTo(0, 0); },
-  'view-session'(b) { viewSessionId = b.dataset.id; render(); window.scrollTo(0, 0); },
-  'close-session'() { viewSessionId = null; render(); window.scrollTo(0, 0); },
+  'view-session'(b) { viewSessionId = b.dataset.id; enterSub(); },
+  'close-session'() { viewSessionId = null; render(); window.scrollTo(0, 0); slideIn(-1); },
   'more-sessions'() { recentLimit += 10; render(); },
 
   start(b) {
     const day = findDay(b.dataset.id);
     if (!day) return;
     showDayList = false;
-    if (draft && draft.dayId === day.id) { render(); window.scrollTo(0, 0); return; }
+    if (draft && draft.dayId === day.id) { enterSub(); return; }
     if (draftHasData() && !confirm(`You have an unsaved ${findDay(draft.dayId)?.name || ''} workout. Discard it and start ${day.name}?`)) return;
     draft = { dayId: day.id, date: todayISO(), values: {} };
     day.exercises.forEach((ex) => draftRows(ex));
-    saveDraft(); render(); window.scrollTo(0, 0);
+    saveDraft(); enterSub();
   },
   'add-set'(b) {
     draft.values[b.dataset.ex].push({ kg: '', reps: '' });
@@ -490,9 +492,9 @@ const actions = {
   back() {
     if (draftHasData()) showDayList = true; // keep it; offer "Continue" on the list
     else { draft = null; saveDraft(); }
-    render(); window.scrollTo(0, 0);
+    render(); window.scrollTo(0, 0); slideIn(-1);
   },
-  resume() { showDayList = false; render(); window.scrollTo(0, 0); },
+  resume() { showDayList = false; enterSub(); },
   discard() {
     if (draftHasData() && !confirm('Discard this workout? Entered sets will be lost.')) return;
     draft = null; showDayList = false; saveDraft(); render();
@@ -699,8 +701,99 @@ document.addEventListener('change', (e) => {
   if (ex) t.value = t.dataset.field === 'ex-sets' ? ex.sets : ex.reps;
 });
 
+/* ---------- Navigation: animations, swipe back, history ---------- */
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+// dir 1 = going forward (new screen comes from the right), -1 = going back
+function slideIn(dir) {
+  const v = $('#view');
+  if (reduceMotion.matches || !v.animate) return;
+  v.animate(
+    [{ transform: `translateX(${dir * 28}%)`, opacity: 0.4 }, { transform: 'none', opacity: 1 }],
+    { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }
+  );
+}
+function enterSub() {
+  render(); window.scrollTo(0, 0); slideIn(1);
+  try { history.pushState({ sub: true }, ''); } catch (e) { /* ignore */ }
+}
+function canGoBack() {
+  return tab === 'log' && (viewSessionId != null || (draft != null && !showDayList));
+}
+function goBack() {
+  if (viewSessionId != null) actions['close-session']();
+  else if (canGoBack()) actions.back();
+}
+
+// Browser back button / Safari's own edge swipe
+window.addEventListener('popstate', () => { if (canGoBack()) goBack(); });
+
+// Finger swipe from the left side to the right = back
+let swipe = null;
+const view = $('#view');
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1 || !canGoBack()) return;
+  const t = e.touches[0];
+  // In Safari (not installed) the browser owns the very edge for its own back swipe.
+  if (t.clientX > window.innerWidth * 0.4 || (!standalone && t.clientX < 24)) return;
+  swipe = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false };
+}, { passive: true });
+
+document.addEventListener('touchmove', (e) => {
+  if (!swipe) return;
+  const t = e.touches[0];
+  const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  if (!swipe.active) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { swipe = null; return; }
+    if (dx > 12 && dx > Math.abs(dy) * 1.5) {
+      swipe.active = true;
+      view.classList.add('dragging');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    } else return;
+  }
+  e.preventDefault();
+  swipe.dx = Math.max(0, dx);
+  view.style.transition = 'none';
+  view.style.transform = `translateX(${swipe.dx}px)`;
+}, { passive: false });
+
+function endSwipe() {
+  if (!swipe) return;
+  const s = swipe; swipe = null;
+  if (!s.active) return;
+  const speed = s.dx / Math.max(1, Date.now() - s.time);
+  const done = s.dx > window.innerWidth * 0.33 || (speed > 0.5 && s.dx > 40);
+  view.style.transition = `transform ${done ? 180 : 220}ms ease-out`;
+  view.style.transform = done ? 'translateX(100vw)' : 'translateX(0)';
+  setTimeout(() => {
+    view.classList.remove('dragging');
+    view.style.transition = '';
+    view.style.transform = '';
+    if (done) goBack();
+  }, done ? 180 : 220);
+}
+document.addEventListener('touchend', endSwipe);
+document.addEventListener('touchcancel', endSwipe);
+
 render();
+if (canGoBack()) { try { history.pushState({ sub: true }, ''); } catch (e) { /* ignore */ } }
+
+/* ---------- Offline + updates ---------- */
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    // A home-screen app resumes instead of reloading, so check for updates on every return.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return; // first install: nothing to refresh
+    reloading = true;
+    location.reload(); // a new version was installed; unsaved workout is kept in storage
+  });
 }

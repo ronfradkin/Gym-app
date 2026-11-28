@@ -28,6 +28,7 @@
 }
 
 * { box-sizing: border-box; }
+html, body { overflow-x: clip; overscroll-behavior-x: none; }
 html { -webkit-text-size-adjust: 100%; touch-action: manipulation; scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 body {
   margin: 0;
@@ -39,7 +40,11 @@ main {
   max-width: 640px;
   margin: 0 auto;
   padding: calc(12px + env(safe-area-inset-top)) 16px calc(90px + env(safe-area-inset-bottom));
+  touch-action: pan-y; /* vertical scroll only; sideways drags are the back swipe */
+  min-height: 100vh;
+  background: var(--bg);
 }
+main.dragging { box-shadow: -8px 0 24px rgba(0, 0, 0, .25); }
 h1 { font-size: 26px; margin: 8px 0 16px; letter-spacing: -0.01em; }
 h2 { font-size: 20px; margin: 0; }
 h3 { font-size: 17px; margin: 0; }
@@ -136,9 +141,10 @@ nav.tabs button.on { color: var(--accent); box-shadow: inset 0 3px 0 var(--accen
 .day-head { display: flex; gap: 4px; align-items: center; margin-bottom: 10px; }
 .day-head input { font-weight: 700; font-size: 19px; }
 .ex-item { border-top: 1px solid var(--line); padding: 10px 0; }
-.ex-item .nums { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
-.ex-item .nums label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
-.ex-item .nums input { width: 64px; text-align: center; }
+.ex-item .nums { display: flex; gap: 6px; align-items: flex-end; margin-top: 8px; }
+.ex-item .nums label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+.ex-item .nums input { width: 56px; text-align: center; }
+.ex-item .nums .icon { width: 40px; flex-basis: 40px; }
 .ex-item .nums .spacer { flex: 1; }
 
 /* Progress */
@@ -177,3 +183,8 @@ nav.tabs button.on { color: var(--accent); box-shadow: inset 0 3px 0 var(--accen
   font-weight: 600; max-width: calc(100% - 32px); transition: opacity .2s, transform .2s;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 359px) {
+  .ex-item .nums input { width: 48px; }
+  .ex-item .nums .icon { width: 38px; flex-basis: 38px; }
+}
