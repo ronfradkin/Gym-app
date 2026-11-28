@@ -156,6 +156,8 @@ function bestSet(name) {
 let state = loadState();
 let draft = loadDraft();
 let tab = 'log';
+let viewSessionId = null; // recent session opened from the Log list
+let recentLimit = 10;
 let showDayList = false; // true when the user backed out of an in-progress workout
 let progName = null;
 let progMetric = 'volume';
@@ -165,7 +167,8 @@ let progMetric = 'volume';
 function render() {
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   const view = $('#view');
-  if (tab === 'log') view.innerHTML = draft && !showDayList ? renderSession() : renderLogHome();
+  if (tab === 'log' && viewSessionId) view.innerHTML = renderSessionDetail();
+  else if (tab === 'log') view.innerHTML = draft && !showDayList ? renderSession() : renderLogHome();
   else if (tab === 'program') view.innerHTML = renderProgram();
   else if (tab === 'progress') view.innerHTML = renderProgress();
   else view.innerHTML = renderData();
@@ -198,14 +201,45 @@ function renderLogHome() {
   }
   if (recent.length) {
     h += '<div class="section-title">Recent sessions</div><div class="card"><ul class="list">';
-    h += recent.slice(0, 10).map((s) => {
+    h += recent.slice(0, recentLimit).map((s) => {
       const sets = s.entries.reduce((t, e) => t + e.sets.length, 0);
-      return `<li><div class="grow"><b>${esc(s.dayName)}</b> <span class="muted small">· ${fmtDate(s.date, true)}</span>
-        <div class="muted small">${s.entries.length} exercises · ${sets} sets</div></div>
+      return `<li><button class="grow session-link" data-act="view-session" data-id="${s.id}">
+          <span><b>${esc(s.dayName)}</b> <span class="muted small">· ${fmtDate(s.date, true)}</span>
+          <span class="muted small" style="display:block">${s.entries.length} exercises · ${sets} sets</span></span>
+          <span class="go">›</span></button>
         <button class="icon del" data-act="del-session" data-id="${s.id}" aria-label="Delete session">✕</button></li>`;
     }).join('');
     h += '</ul></div>';
+    if (recent.length > recentLimit) h += '<button class="btn block" data-act="more-sessions">Show older sessions</button>';
   }
+  return h;
+}
+
+function renderSessionDetail() {
+  const s = state.sessions.find((x) => x.id === viewSessionId);
+  if (!s) { viewSessionId = null; return draft && !showDayList ? renderSession() : renderLogHome(); }
+  const totalSets = s.entries.reduce((t, e) => t + e.sets.length, 0);
+  const totalVol = s.entries.reduce((t, e) => t + volumeOf(e.sets), 0);
+  let h = `<button class="back" data-act="close-session">‹ Workouts</button>
+    <h1 style="margin-top:0">${esc(s.dayName)}</h1>
+    <div class="tiles">
+      <div class="tile"><div class="k">Date</div><div class="v">${fmtDate(s.date)}</div><div class="d">${new Date(s.date + 'T12:00').toLocaleDateString('en-GB', { weekday: 'long' })}</div></div>
+      <div class="tile"><div class="k">Sets</div><div class="v">${totalSets}</div><div class="d">${s.entries.length} exercises</div></div>
+      <div class="tile"><div class="k">Volume</div><div class="v">${fmt(totalVol)}</div><div class="d">kg</div></div>
+    </div>`;
+  for (const e of s.entries) {
+    const point = seriesFor(e.name).find((p) => p.session.id === s.id);
+    const top = topSet(e.sets);
+    h += `<section class="card">
+      <div class="ex-head"><h3>${esc(e.name)}</h3>
+        <span>${point && point.pr ? '<span class="badge">PR</span>' : ''}${point && point.volPr && top.kg ? '<span class="badge">Vol PR</span>' : ''}</span></div>
+      <table class="hist" style="margin-top:6px"><thead><tr><th>Set</th><th class="num">kg</th><th class="num">Reps</th></tr></thead><tbody>
+      ${e.sets.map((x, i) => `<tr><td>${i + 1}</td><td class="num">${x.kg ? fmt(x.kg) : 'BW'}</td><td class="num">${x.reps}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="muted small" style="margin-top:6px">${top.kg ? `Top set ${setLabel(top)} · volume ${fmt(volumeOf(e.sets))} kg` : `${repsOf(e.sets)} reps total`}</div>
+    </section>`;
+  }
+  h += `<button class="btn block danger" data-act="del-session" data-id="${s.id}">Delete this session</button>`;
   return h;
 }
 
@@ -425,7 +459,10 @@ function focusLast(selector) {
 }
 
 const actions = {
-  tab(b) { tab = b.dataset.tab; render(); window.scrollTo(0, 0); },
+  tab(b) { tab = b.dataset.tab; viewSessionId = null; render(); window.scrollTo(0, 0); },
+  'view-session'(b) { viewSessionId = b.dataset.id; render(); window.scrollTo(0, 0); },
+  'close-session'() { viewSessionId = null; render(); window.scrollTo(0, 0); },
+  'more-sessions'() { recentLimit += 10; render(); },
 
   start(b) {
     const day = findDay(b.dataset.id);
@@ -492,6 +529,7 @@ const actions = {
     const s = state.sessions.find((x) => x.id === b.dataset.id);
     if (!s || !confirm(`Delete ${s.dayName} on ${fmtDate(s.date, true)}?`)) return;
     state.sessions = state.sessions.filter((x) => x !== s);
+    if (viewSessionId === s.id) viewSessionId = null;
     persist(); render();
   },
 
