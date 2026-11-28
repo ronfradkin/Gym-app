@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -39,14 +39,23 @@ function isValidData(s) {
 }
 
 function loadState() {
+  let raw = null;
+  try { raw = localStorage.getItem(KEY); } catch (e) { return { days: [], sessions: [] }; }
+  if (raw == null) { // truly first visit on this device/browser: show the sample
+    const s = sampleData();
+    persist(s);
+    return s;
+  }
   try {
-    const s = JSON.parse(localStorage.getItem(KEY));
+    const s = JSON.parse(raw);
     if (isValidData(s)) return s;
   } catch (e) { /* fall through */ }
-  const s = sampleData();
-  persist(s);
-  return s;
+  // Never overwrite saved data we can't read: keep a copy of it first.
+  try { localStorage.setItem(KEY + '.unreadable.' + Date.now(), raw); } catch (e) { /* ignore */ }
+  return { days: [], sessions: [] };
 }
+// Ask the browser not to clear our storage when the device is low on space.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 function persist(s = state) {
   try {
     localStorage.setItem(KEY, JSON.stringify(s));
@@ -417,12 +426,22 @@ function lineChart(pts, unit) {
   return s + '</svg>';
 }
 
+function lastBackupLabel() {
+  let t = 0;
+  try { t = Number(localStorage.getItem('wt.lastExport')) || 0; } catch (e) { /* ignore */ }
+  if (!t) return '<span style="color:var(--danger)">never</span>';
+  const days = Math.floor((Date.now() - t) / 86400000);
+  const when = days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+  return days > 14 ? `<span style="color:var(--danger)">${when}</span>` : when;
+}
+
 function renderData() {
   const hasSample = state.days.some((d) => d.sample) || state.sessions.some((s) => s.sample);
   return `<h1>Data</h1>
     <section class="card stack">
       <h3>Backup</h3>
-      <p class="muted small">Your data lives only in this browser on this device. Export a backup now and then, and import it to restore or move to another device.</p>
+      <p class="muted small">Your data lives only in this browser on this device. On iPhone, the home-screen app and Safari keep <b>separate</b> data. Export a backup now and then, and import it to restore or move to another device.</p>
+      <p class="small"><b>Last backup:</b> ${lastBackupLabel()}</p>
       <div class="row">
         <button class="btn primary" data-act="export">Export JSON</button>
         <button class="btn" data-act="import">Import JSON</button>
@@ -577,6 +596,8 @@ const actions = {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    try { localStorage.setItem('wt.lastExport', String(Date.now())); } catch (e) { /* ignore */ }
+    render();
     toast('Backup exported');
   },
   import() { $('#importFile').value = ''; $('#importFile').click(); },
