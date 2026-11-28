@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 

@@ -28,7 +28,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { overflow-x: clip; overscroll-behavior-x: none; }
+html, body { overflow-x: clip; overscroll-behavior: none; } /* no sideways scroll, no rubber-band bounce */
 html { -webkit-text-size-adjust: 100%; touch-action: manipulation; scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 body {
   margin: 0;
@@ -42,6 +42,7 @@ main {
   padding: calc(12px + env(safe-area-inset-top)) 16px calc(90px + env(safe-area-inset-bottom));
   touch-action: pan-y; /* vertical scroll only; sideways drags are the back swipe */
   min-height: 100vh;
+  min-height: 100dvh; /* the visible screen; plain 100vh is taller than the screen on iPhone */
   background: var(--bg);
 }
 main.dragging { box-shadow: -8px 0 24px rgba(0, 0, 0, .25); }
