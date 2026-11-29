@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 11;
+const APP_VERSION = 12;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -397,11 +397,19 @@ function workoutGroups() {
   return groups;
 }
 const fmtBig = (n) => Math.round(n).toLocaleString('en-US');
-function delta(now, before, unit = '', asPct = false) {
+const pctStr = (now, before) => {
+  const v = (now - before) / before * 100;
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(1)}%`;
+};
+// Change badge. mode: 'abs' (+125 kg), 'pct' (+5.0%), 'both' (+125 kg (+5.0%))
+function delta(now, before, unit = '', mode = 'abs') {
+  if (mode === true) mode = 'pct';
   if (before == null) return '';
   const d = now - before;
   if (Math.abs(d) < 1e-9) return '<span class="delta same">±0</span>';
-  const txt = asPct && before ? `${d > 0 ? '+' : ''}${(d / before * 100).toFixed(1)}%` : `${d > 0 ? '+' : '−'}${fmtBig(Math.abs(d))}${unit}`;
+  const abs = `${d > 0 ? '+' : '−'}${fmtBig(Math.abs(d))}${unit}`;
+  const pct = before ? pctStr(now, before) : '';
+  const txt = mode === 'pct' && pct ? pct : mode === 'both' && pct ? `${abs} <span class="pct">(${pct})</span>` : abs;
   return `<span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${txt}</span>`;
 }
 
@@ -426,7 +434,7 @@ function renderWorkoutProgress() {
   const lastPrev = prevOf(last);
   const prSessions = list.filter((s) => prs[s.id]).length;
   h += `<div class="tiles">
-    <div class="tile"><div class="k">Sessions</div><div class="v">${list.length}</div><div class="d">since ${fmtDate(list[0].date)}</div></div>
+    <div class="tile"><div class="k">Sessions</div><div class="v">${list.length}</div><div class="d">${list.length > 1 && progGroup !== 'all' && sessionTotals(list[0]).volume ? `${delta(lastT.volume, sessionTotals(list[0]).volume, '', 'pct')} since first` : `since ${fmtDate(list[0].date)}`}</div></div>
     <div class="tile"><div class="k">Last volume</div><div class="v">${fmtBig(lastT.volume)}</div><div class="d">${lastPrev ? delta(lastT.volume, sessionTotals(lastPrev).volume, '', true) : 'kg'}</div></div>
     <div class="tile"><div class="k">With a PR</div><div class="v">${prSessions}</div><div class="d">of ${list.length} sessions</div></div>
   </div>`;
@@ -442,9 +450,9 @@ function renderWorkoutProgress() {
     h += `<p class="muted small" style="margin:6px 0 0">This is the first ${esc(cur.dayName)} session, so there's nothing to compare it with yet.</p>`;
   } else {
     h += `<div class="cmp-totals">
-        <div><div class="k">Volume</div><b>${fmtBig(ct.volume)} kg</b>${delta(ct.volume, pt.volume, '', true)}</div>
-        <div><div class="k">Sets</div><b>${ct.sets}</b>${delta(ct.sets, pt.sets)}</div>
-        <div><div class="k">Reps</div><b>${ct.reps}</b>${delta(ct.reps, pt.reps)}</div>
+        <div><div class="k">Volume</div><b>${fmtBig(ct.volume)} kg</b>${delta(ct.volume, pt.volume, ' kg', 'both')}</div>
+        <div><div class="k">Sets</div><b>${ct.sets}</b>${delta(ct.sets, pt.sets, '', 'both')}</div>
+        <div><div class="k">Reps</div><b>${ct.reps}</b>${delta(ct.reps, pt.reps, '', 'both')}</div>
       </div>
       <table class="hist cmp"><thead><tr><th>Exercise</th><th class="num">${fmtDate(prev.date)}</th><th class="num">${fmtDate(cur.date)}</th></tr></thead><tbody>`;
     const names = [...new Set([...cur.entries, ...prev.entries].map((e) => norm(e.name)))];
@@ -453,12 +461,13 @@ function renderWorkoutProgress() {
       const name = (b || a).name;
       const ta = a && topSet(a.sets), tb = b && topSet(b.sets);
       let change = '';
-      if (a && b) change = (ta.kg || tb.kg) ? delta(volumeOf(b.sets), volumeOf(a.sets), ' kg') : delta(repsOf(b.sets), repsOf(a.sets), ' reps');
+      if (a && b) change = (ta.kg || tb.kg) ? delta(volumeOf(b.sets), volumeOf(a.sets), ' kg', 'both') : delta(repsOf(b.sets), repsOf(a.sets), ' reps', 'both');
+      const weightPct = ta && tb && ta.kg && tb.kg && ta.kg !== tb.kg ? `<div>${delta(tb.kg, ta.kg, '', 'pct')}</div>` : '';
       h += `<tr><td>${esc(name)}<br>${change}</td>
         <td class="num muted">${ta ? setStr(ta) : '—'}</td>
-        <td class="num"><b>${tb ? setStr(tb) : '—'}</b></td></tr>`;
+        <td class="num"><b>${tb ? setStr(tb) : '—'}</b>${weightPct}</td></tr>`;
     }
-    h += `</tbody></table><p class="muted small" style="margin:8px 0 0">Top set per exercise. The arrow shows the change in that exercise's volume.</p>`;
+    h += `</tbody></table><p class="muted small" style="margin:8px 0 0">Top set per exercise, with the % change in its weight. Under each name: the change in that exercise's volume.</p>`;
   }
   h += '</section>';
 
@@ -506,8 +515,15 @@ function renderExerciseProgress() {
   const bodyweight = series.every((p) => p.top.kg === 0);
   const metric = bodyweight ? 'reps' : progMetric;
 
-  h += `<div class="tiles">
+  const first = series[0];
+  const startVal = bodyweight ? first.top.reps : first.top.kg;
+  const bestVal = bodyweight ? best.top.reps : best.top.kg;
+  const gain = series.length > 1 && startVal ? pctStr(bestVal, startVal) : null;
+  const gainCls = gain == null ? '' : bestVal > startVal ? 'up' : bestVal < startVal ? 'down' : 'same';
+  h += `<div class="tiles tiles-2">
     <div class="tile"><div class="k">Best set</div><div class="v">${setLabel(best.top)}</div><div class="d">${fmtDate(best.date, true)}</div></div>
+    <div class="tile"><div class="k">Since start</div><div class="v delta-v ${gainCls}">${gain ?? '—'}</div>
+      <div class="d">${gain == null ? 'needs 2+ sessions' : bodyweight ? `${startVal} → ${bestVal} reps` : `${fmt(startVal)} → ${fmt(bestVal)} kg top set`}</div></div>
     <div class="tile"><div class="k">${bodyweight ? 'Most reps' : 'Best volume'}</div><div class="v">${bodyweight ? Math.max(...series.map((p) => p.reps)) : fmt(bestVol.volume) + ' kg'}</div><div class="d">${bodyweight ? 'in a session' : fmtDate(bestVol.date, true)}</div></div>
     <div class="tile"><div class="k">Sessions</div><div class="v">${series.length}</div><div class="d">since ${fmtDate(series[0].date)}</div></div>
   </div>`;
@@ -535,12 +551,12 @@ function renderExerciseProgress() {
 
   h += `<section class="card"><h3 style="margin-bottom:6px">History</h3>
     <table class="hist"><thead><tr><th>Date</th><th>Sets</th><th class="num">${bodyweight ? 'Reps' : 'Volume'}</th></tr></thead><tbody>
-    ${[...series].reverse().map((p) => `<tr class="${p.pr || p.volPr ? 'pr' : ''}">
+    ${series.map((p, i) => ({ p, prev: series[i - 1] })).reverse().map(({ p, prev }) => `<tr class="${p.pr || p.volPr ? 'pr' : ''}">
       <td style="white-space:nowrap">${fmtDate(p.date, true)}<br>${p.pr ? '<span class="badge">PR</span>' : ''}${p.volPr && !bodyweight ? '<span class="badge">Vol PR</span>' : ''}</td>
       <td>${p.sets.map(setStr).join(', ')}</td>
-      <td class="num">${bodyweight ? p.reps : fmt(p.volume) + ' kg'}</td></tr>`).join('')}
+      <td class="num">${bodyweight ? p.reps : fmt(p.volume) + ' kg'}${prev ? `<div>${bodyweight ? delta(p.reps, prev.reps, '', 'pct') : delta(p.volume, prev.volume, '', 'pct')}</div>` : ''}</td></tr>`).join('')}
     </tbody></table>
-    <p class="muted small" style="margin:10px 0 0">PR = heaviest top set so far (more reps at the same weight counts too). Vol PR = highest volume so far.</p>
+    <p class="muted small" style="margin:10px 0 0">PR = heaviest top set so far (more reps at the same weight counts too). Vol PR = highest volume so far. % = change from the previous session.</p>
   </section>`;
   return h;
 }

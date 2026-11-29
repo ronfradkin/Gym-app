@@ -1,5 +1,5 @@
 // Offline support: network first (so updates show up), cached copy when offline.
-const CACHE = 'workouts-v11';
+const CACHE = 'workouts-v12';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

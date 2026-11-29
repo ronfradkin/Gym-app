@@ -228,3 +228,10 @@ html.no-scroll main { touch-action: none; }
 .hist tr.sel td { background: var(--input); }
 .hist tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 #compare { scroll-margin-top: 12px; }
+
+/* Percentages */
+.tiles-2 { grid-template-columns: repeat(2, 1fr); }
+.delta-v.up { color: var(--up); }
+.delta-v.down { color: var(--danger); }
+.delta .pct { font-weight: 500; opacity: .85; }
+.cmp-totals .delta { display: block; white-space: normal; line-height: 1.3; }
