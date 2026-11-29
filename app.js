@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -171,13 +171,17 @@ let recentLimit = 10;
 let showDayList = false; // true when the user backed out of an in-progress workout
 let progName = null;
 let progMetric = 'volume';
+let progMode = 'exercise';   // 'exercise' | 'workout'
+let progGroup = null;        // workout key or 'all'
+let compareId = null;        // session shown in the comparison card
+let wMetric = 'volume';
 
 /* ---------- Rendering ---------- */
 
 function render() {
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   const view = $('#view');
-  if (tab === 'log' && viewSessionId) view.innerHTML = renderSessionDetail();
+  if (viewSessionId) view.innerHTML = renderSessionDetail();
   else if (tab === 'log') view.innerHTML = draft && !showDayList ? renderSession() : renderLogHome();
   else if (tab === 'program') view.innerHTML = renderProgram();
   else if (tab === 'progress') view.innerHTML = renderProgress();
@@ -360,9 +364,136 @@ function exerciseNames() {
 }
 
 function renderProgress() {
+  let h = `<h1>Progress</h1>
+    <div class="seg seg-wide" style="margin-bottom:12px">
+      <button data-act="prog-mode" data-m="exercise" class="${progMode === 'exercise' ? 'on' : ''}">By exercise</button>
+      <button data-act="prog-mode" data-m="workout" class="${progMode === 'workout' ? 'on' : ''}">By workout</button>
+    </div>`;
+  if (!state.sessions.length) return h + '<div class="card empty">Log a workout to see your progress here.</div>';
+  return h + (progMode === 'workout' ? renderWorkoutProgress() : renderExerciseProgress());
+}
+
+/* ----- Progress: whole sessions compared ----- */
+
+function workoutKey(s) { return findDay(s.dayId) ? s.dayId : 'name:' + norm(s.dayName); }
+function sessionTotals(s) {
+  let volume = 0, sets = 0, reps = 0;
+  for (const e of s.entries) { volume += volumeOf(e.sets); sets += e.sets.length; reps += repsOf(e.sets); }
+  return { volume, sets, reps };
+}
+// sessionId -> number of exercises that hit a PR in that session
+function prCounts() {
+  const map = {};
+  const names = new Set(state.sessions.flatMap((s) => s.entries.map((e) => norm(e.name))));
+  for (const n of names) for (const p of seriesFor(n)) if (p.pr) map[p.session.id] = (map[p.session.id] || 0) + 1;
+  return map;
+}
+function workoutGroups() {
+  const groups = state.days.map((d) => ({ key: d.id, label: d.name || 'Untitled' }));
+  for (const s of state.sessions) {
+    const k = workoutKey(s);
+    if (!groups.some((g) => g.key === k)) groups.push({ key: k, label: s.dayName });
+  }
+  return groups;
+}
+const fmtBig = (n) => Math.round(n).toLocaleString('en-US');
+function delta(now, before, unit = '', asPct = false) {
+  if (before == null) return '';
+  const d = now - before;
+  if (Math.abs(d) < 1e-9) return '<span class="delta same">±0</span>';
+  const txt = asPct && before ? `${d > 0 ? '+' : ''}${(d / before * 100).toFixed(1)}%` : `${d > 0 ? '+' : '−'}${fmtBig(Math.abs(d))}${unit}`;
+  return `<span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${txt}</span>`;
+}
+
+function renderWorkoutProgress() {
+  const groups = workoutGroups();
+  const all = sortedSessions();
+  if (!progGroup || (progGroup !== 'all' && !groups.some((g) => g.key === progGroup))) {
+    const last = all[all.length - 1];
+    progGroup = last ? workoutKey(last) : 'all';
+  }
+  const list = progGroup === 'all' ? all : all.filter((s) => workoutKey(s) === progGroup);
+  const prevOf = (s) => { const k = workoutKey(s); let p = null; for (const x of all) { if (x === s) break; if (workoutKey(x) === k) p = x; } return p; };
+  const prs = prCounts();
+
+  let h = `<select data-field="group-select" aria-label="Workout" style="margin-bottom:12px">
+    ${groups.map((g) => `<option value="${esc(g.key)}" ${g.key === progGroup ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+    <option value="all" ${progGroup === 'all' ? 'selected' : ''}>All workouts</option></select>`;
+  if (!list.length) return h + '<div class="card empty">No sessions of this workout yet.</div>';
+
+  const last = list[list.length - 1];
+  const lastT = sessionTotals(last);
+  const lastPrev = prevOf(last);
+  const prSessions = list.filter((s) => prs[s.id]).length;
+  h += `<div class="tiles">
+    <div class="tile"><div class="k">Sessions</div><div class="v">${list.length}</div><div class="d">since ${fmtDate(list[0].date)}</div></div>
+    <div class="tile"><div class="k">Last volume</div><div class="v">${fmtBig(lastT.volume)}</div><div class="d">${lastPrev ? delta(lastT.volume, sessionTotals(lastPrev).volume, '', true) : 'kg'}</div></div>
+    <div class="tile"><div class="k">With a PR</div><div class="v">${prSessions}</div><div class="d">of ${list.length} sessions</div></div>
+  </div>`;
+
+  // Comparison: chosen session vs the previous session of the same workout
+  const cur = list.find((s) => s.id === compareId) || last;
+  const prev = prevOf(cur);
+  const ct = sessionTotals(cur), pt = prev && sessionTotals(prev);
+  h += `<section class="card" id="compare">
+    <div class="chart-head"><h3>${esc(cur.dayName)}: ${fmtDate(cur.date)}${prev ? ` vs ${fmtDate(prev.date)}` : ''}</h3>
+      <button class="btn small-btn" data-act="view-session" data-id="${cur.id}">Open</button></div>`;
+  if (!prev) {
+    h += `<p class="muted small" style="margin:6px 0 0">This is the first ${esc(cur.dayName)} session, so there's nothing to compare it with yet.</p>`;
+  } else {
+    h += `<div class="cmp-totals">
+        <div><div class="k">Volume</div><b>${fmtBig(ct.volume)} kg</b>${delta(ct.volume, pt.volume, '', true)}</div>
+        <div><div class="k">Sets</div><b>${ct.sets}</b>${delta(ct.sets, pt.sets)}</div>
+        <div><div class="k">Reps</div><b>${ct.reps}</b>${delta(ct.reps, pt.reps)}</div>
+      </div>
+      <table class="hist cmp"><thead><tr><th>Exercise</th><th class="num">${fmtDate(prev.date)}</th><th class="num">${fmtDate(cur.date)}</th></tr></thead><tbody>`;
+    const names = [...new Set([...cur.entries, ...prev.entries].map((e) => norm(e.name)))];
+    for (const n of names) {
+      const a = prev.entries.find((e) => norm(e.name) === n), b = cur.entries.find((e) => norm(e.name) === n);
+      const name = (b || a).name;
+      const ta = a && topSet(a.sets), tb = b && topSet(b.sets);
+      let change = '';
+      if (a && b) change = (ta.kg || tb.kg) ? delta(volumeOf(b.sets), volumeOf(a.sets), ' kg') : delta(repsOf(b.sets), repsOf(a.sets), ' reps');
+      h += `<tr><td>${esc(name)}<br>${change}</td>
+        <td class="num muted">${ta ? setStr(ta) : '—'}</td>
+        <td class="num"><b>${tb ? setStr(tb) : '—'}</b></td></tr>`;
+    }
+    h += `</tbody></table><p class="muted small" style="margin:8px 0 0">Top set per exercise. The arrow shows the change in that exercise's volume.</p>`;
+  }
+  h += '</section>';
+
+  // Trend chart
+  const metricVal = (s) => { const t = sessionTotals(s); return wMetric === 'volume' ? t.volume : wMetric === 'reps' ? t.reps : t.sets; };
+  h += `<section class="card chart">
+    <div class="chart-head"><h3>${wMetric === 'volume' ? 'Session volume (kg)' : wMetric === 'reps' ? 'Total reps' : 'Total sets'}</h3>
+      <div class="seg">
+        <button data-act="wmetric" data-m="volume" class="${wMetric === 'volume' ? 'on' : ''}">Volume</button>
+        <button data-act="wmetric" data-m="reps" class="${wMetric === 'reps' ? 'on' : ''}">Reps</button>
+        <button data-act="wmetric" data-m="sets" class="${wMetric === 'sets' ? 'on' : ''}">Sets</button></div></div>
+    ${lineChart(list.map((s) => ({ date: s.date, y: metricVal(s), pr: !!prs[s.id], label: `${s.dayName} · ${wMetric === 'volume' ? fmtBig(metricVal(s)) + ' kg' : metricVal(s) + ' ' + wMetric}` })), wMetric)}
+    <div class="legend"><i></i>Session with a PR</div></section>`;
+
+  // Session list
+  h += `<section class="card"><h3 style="margin-bottom:6px">Sessions</h3>
+    <table class="hist"><thead><tr><th>Date</th><th class="num">Volume</th><th class="num">vs last</th></tr></thead><tbody>
+    ${[...list].reverse().map((s) => {
+      const t = sessionTotals(s), p = prevOf(s);
+      return `<tr class="tap ${s.id === cur.id ? 'sel' : ''}" data-compare="${s.id}">
+        <td style="white-space:nowrap">${fmtDate(s.date, true)}${progGroup === 'all' ? `<div class="muted small">${esc(s.dayName)}</div>` : ''}${prs[s.id] ? `<div><span class="badge">${prs[s.id]} PR${prs[s.id] > 1 ? 's' : ''}</span></div>` : ''}</td>
+        <td class="num">${fmtBig(t.volume)} kg<div class="muted small">${t.sets} sets</div></td>
+        <td class="num">${p ? delta(t.volume, sessionTotals(p).volume, '', true) : '<span class="muted small">first</span>'}</td></tr>`;
+    }).join('')}
+    </tbody></table>
+    <p class="muted small" style="margin:10px 0 0">Tap a session to compare it with the one before it.</p></section>`;
+  return h;
+}
+
+/* ----- Progress: one exercise ----- */
+
+function renderExerciseProgress() {
   const names = exerciseNames();
-  let h = '<h1>Progress</h1>';
-  if (!names.length) return h + '<div class="card empty">Log a workout to see your progress here.</div>';
+  let h = '';
+  if (!names.length) return '<div class="card empty">Log a workout to see your progress here.</div>';
   if (!progName || !names.some((n) => norm(n) === norm(progName))) progName = names[0];
   h += `<select data-field="prog-select" aria-label="Exercise" style="margin-bottom:12px">
     ${names.map((n) => `<option ${norm(n) === norm(progName) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
@@ -597,6 +728,8 @@ const actions = {
   },
 
   metric(b) { progMetric = b.dataset.m; render(); },
+  'prog-mode'(b) { progMode = b.dataset.m; render(); },
+  wmetric(b) { wMetric = b.dataset.m; render(); },
 
   export() {
     const data = { app: 'workout-tracker', version: 1, exportedAt: new Date().toISOString(), days: state.days, sessions: state.sessions };
@@ -688,6 +821,13 @@ $('#importFile').addEventListener('change', (e) => {
 /* ---------- Events ---------- */
 
 document.addEventListener('click', (e) => {
+  const row = e.target.closest('tr[data-compare]');
+  if (row) {
+    compareId = row.dataset.compare; render();
+    const c = document.getElementById('compare');
+    if (c) c.scrollIntoView({ behavior: reduceMotion.matches ? 'auto' : 'smooth', block: 'start' });
+    return;
+  }
   const b = e.target.closest('button[data-act]');
   if (b && !b.disabled && actions[b.dataset.act]) actions[b.dataset.act](b, e);
 });
@@ -709,6 +849,7 @@ document.addEventListener('input', (e) => {
   }
   if (f === 'draft-date' && draft) { draft.date = t.value || todayISO(); saveDraft(); return; }
   if (f === 'prog-select') { progName = t.value; render(); return; }
+  if (f === 'group-select') { progGroup = t.value; compareId = null; render(); return; }
 
   const d = t.dataset.day && findDay(t.dataset.day);
   if (!d) return;
@@ -844,7 +985,7 @@ function enterSub() {
   try { history.pushState({ sub: true }, ''); } catch (e) { /* ignore */ }
 }
 function canGoBack() {
-  return tab === 'log' && (viewSessionId != null || (draft != null && !showDayList));
+  return viewSessionId != null || (tab === 'log' && draft != null && !showDayList);
 }
 function goBack() {
   if (viewSessionId != null) actions['close-session']();

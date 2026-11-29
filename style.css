@@ -10,6 +10,7 @@
   --pr: #d97706;
   --pr-bg: #fff4e0;
   --danger: #dc2626;
+  --up: #16a34a;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -24,6 +25,7 @@
     --pr: #f5a524;
     --pr-bg: #33270f;
     --danger: #f87171;
+    --up: #4ade80;
   }
 }
 
@@ -210,3 +212,19 @@ nav.tabs button.on { color: var(--accent); box-shadow: inset 0 3px 0 var(--accen
 .card.stack > p { margin: 0; }
 html.no-scroll, html.no-scroll body { overflow: hidden; overscroll-behavior: none; touch-action: none; }
 html.no-scroll main { touch-action: none; }
+
+/* Progress: by workout */
+.seg-wide { display: flex; width: 100%; }
+.seg-wide button { flex: 1; min-height: 40px; font-size: 15px; }
+.delta { display: inline-block; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.delta.up { color: var(--up); }
+.delta.down { color: var(--danger); }
+.delta.same { color: var(--muted); }
+.cmp-totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 4px; }
+.cmp-totals .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.cmp-totals b { display: block; font-size: 17px; }
+.hist tr.tap { cursor: pointer; }
+.hist tr.tap:active td { background: var(--input); }
+.hist tr.sel td { background: var(--input); }
+.hist tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+#compare { scroll-margin-top: 12px; }
