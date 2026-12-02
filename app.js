@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 13;
+const APP_VERSION = 14;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -16,7 +16,9 @@ const num = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 const fmt = (n) => String(Math.round(n * 100) / 100);
-const setStr = (s) => `${s.kg ? fmt(s.kg) : 'BW'}×${s.reps}`;
+const oneSet = (s) => `${s.kg ? fmt(s.kg) : 'BW'}×${s.reps}`;
+// A set and its drop sets, e.g. "40×6 ↘30×3"
+const setStr = (s) => oneSet(s) + (s.drops || []).map((d) => ' ↘' + oneSet(d)).join('');
 const setLabel = (s) => (s.kg ? `${fmt(s.kg)} kg × ${s.reps}` : `${s.reps} reps`);
 
 function todayISO(d = new Date()) {
@@ -130,8 +132,31 @@ function topSet(sets) {
 function better(a, b) {
   return a.kg > b.kg || (a.kg === b.kg && a.reps > b.reps);
 }
-function volumeOf(sets) { return sets.reduce((t, s) => t + s.kg * s.reps, 0); }
-function repsOf(sets) { return sets.reduce((t, s) => t + s.reps, 0); }
+// Drop sets count toward volume and reps, but not toward the top set / PRs.
+function volumeOf(sets) { return sets.reduce((t, s) => t + s.kg * s.reps + (s.drops || []).reduce((u, d) => u + d.kg * d.reps, 0), 0); }
+function repsOf(sets) { return sets.reduce((t, s) => t + s.reps + (s.drops || []).reduce((u, d) => u + d.reps, 0), 0); }
+
+// Editable rows ({ kg, reps, drops: [{ kg, reps }] } as strings) <-> saved sets
+function setsToRows(sets) {
+  const str = (x) => ({ kg: x.kg ? fmt(x.kg) : '', reps: String(x.reps) });
+  return sets.map((x) => ({ ...str(x), drops: (x.drops || []).map(str) }));
+}
+function rowsToSets(rows) {
+  const sets = [];
+  let skipped = 0;
+  for (const r of rows || []) {
+    const kg = num(r.kg), reps = num(r.reps);
+    const drops = [];
+    for (const d of r.drops || []) {
+      const dk = num(d.kg), dr = num(d.reps);
+      if (dr != null && dr > 0) drops.push({ kg: Math.max(0, dk ?? 0), reps: Math.round(dr) });
+      else if (dk != null) skipped++;
+    }
+    if (reps != null && reps > 0) sets.push({ kg: Math.max(0, kg ?? 0), reps: Math.round(reps), ...(drops.length ? { drops } : {}) });
+    else if (kg != null || drops.length) skipped += 1 + drops.length;
+  }
+  return { sets, skipped };
+}
 
 // All logged entries for one exercise (matched by name), oldest first, with PR flags.
 function seriesFor(name) {
@@ -169,6 +194,7 @@ let tab = 'log';
 let editDraft = null; // { sessionId, date, entries: [{ name, rows: [{ kg, reps }] }] } while editing a saved session
 let viewSessionId = null; // recent session opened from the Log list
 let recentLimit = 10;
+let recentFilter = 'all'; // workout key, or 'all'
 let showDayList = false; // true when the user backed out of an in-progress workout
 let progName = null;
 let progMetric = 'volume';
@@ -232,8 +258,18 @@ function renderLogHome() {
       </button>`).join('');
   }
   if (recent.length) {
-    h += '<div class="section-title">Recent sessions</div><div class="card"><ul class="list">';
-    h += recent.slice(0, recentLimit).map((s) => {
+    const groups = workoutGroups().filter((g) => recent.some((s) => workoutKey(s) === g.key));
+    if (recentFilter !== 'all' && !groups.some((g) => g.key === recentFilter)) recentFilter = 'all';
+    const shown = recentFilter === 'all' ? recent : recent.filter((s) => workoutKey(s) === recentFilter);
+    h += '<div class="section-title">Recent sessions</div>';
+    if (groups.length > 1) {
+      h += `<div class="chips">
+        <button class="chip ${recentFilter === 'all' ? 'on' : ''}" data-act="recent-filter" data-k="all">All</button>
+        ${groups.map((g) => `<button class="chip ${recentFilter === g.key ? 'on' : ''}" data-act="recent-filter" data-k="${esc(g.key)}">${esc(g.label)}</button>`).join('')}
+      </div>`;
+    }
+    h += '<div class="card"><ul class="list">';
+    h += shown.slice(0, recentLimit).map((s) => {
       const sets = s.entries.reduce((t, e) => t + e.sets.length, 0);
       return `<li><button class="grow session-link" data-act="view-session" data-id="${s.id}">
           <span><b>${esc(s.dayName)}</b> <span class="muted small">· ${fmtDate(s.date, true)}</span>
@@ -242,13 +278,13 @@ function renderLogHome() {
         <button class="icon del" data-act="del-session" data-id="${s.id}" aria-label="Delete session">✕</button></li>`;
     }).join('');
     h += '</ul></div>';
-    if (recent.length > recentLimit) h += '<button class="btn block" data-act="more-sessions">Show older sessions</button>';
+    if (shown.length > recentLimit) h += '<button class="btn block" data-act="more-sessions">Show older sessions</button>';
   }
   return h;
 }
 
 function startEdit(s) {
-  const entries = s.entries.map((e) => ({ name: e.name, rows: e.sets.map((x) => ({ kg: x.kg ? fmt(x.kg) : '', reps: String(x.reps) })) }));
+  const entries = s.entries.map((e) => ({ name: e.name, rows: setsToRows(e.sets) }));
   // Offer the day's other exercises too, in case a whole exercise was forgotten.
   const day = findDay(s.dayId);
   if (day) {
@@ -269,19 +305,14 @@ function renderSessionEdit() {
   editDraft.entries.forEach((e, ei) => {
     h += `<section class="card">
       <div class="ex-head"><h3>${esc(e.name)}</h3>${e.notLogged ? '<span class="target">not logged</span>' : ''}</div>
-      <div class="set-grid" style="margin-top:10px">
-        <span class="h">Set</span><span class="h">kg</span><span class="h">Reps</span>
-        ${e.rows.map((r, i) => `<span class="set-no">${i + 1}</span>
-          <input type="text" inputmode="decimal" autocomplete="off" data-field="edit-set" data-e="${ei}" data-i="${i}" data-f="kg" value="${esc(r.kg)}" placeholder="kg" aria-label="Set ${i + 1} weight in kg">
-          <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-field="edit-set" data-e="${ei}" data-i="${i}" data-f="reps" value="${esc(r.reps)}" placeholder="reps" aria-label="Set ${i + 1} reps">`).join('')}
-      </div>
+      <div style="margin-top:10px">${setGrid(e.rows, { ctx: 'edit', key: ei })}</div>
       <div class="ex-actions"><button class="btn small-btn" data-act="edit-add-set" data-e="${ei}">+ Set</button></div>
     </section>`;
   });
   h += `<div class="stack" style="margin-top:16px">
     <button class="btn primary block" data-act="save-edit">Save changes</button>
     <button class="btn block" data-act="cancel-edit">Cancel</button></div>
-    <p class="muted small" style="margin-top:12px">To remove a set, clear its reps. Empty sets aren't saved.</p>`;
+    <p class="muted small" style="margin-top:12px">Tap ↘ to add a drop set. To remove a set, clear its reps. Empty sets aren't saved.</p>`;
   return h;
 }
 
@@ -305,7 +336,8 @@ function renderSessionDetail() {
       <div class="ex-head"><h3>${esc(e.name)}</h3>
         <span>${point && point.pr ? '<span class="badge">PR</span>' : ''}${point && point.volPr && top.kg ? '<span class="badge">Vol PR</span>' : ''}</span></div>
       <table class="hist" style="margin-top:6px"><thead><tr><th>Set</th><th class="num">kg</th><th class="num">Reps</th></tr></thead><tbody>
-      ${e.sets.map((x, i) => `<tr><td>${i + 1}</td><td class="num">${x.kg ? fmt(x.kg) : 'BW'}</td><td class="num">${x.reps}</td></tr>`).join('')}
+      ${e.sets.map((x, i) => `<tr><td>${i + 1}</td><td class="num">${x.kg ? fmt(x.kg) : 'BW'}</td><td class="num">${x.reps}</td></tr>` +
+        (x.drops || []).map((d) => `<tr class="drop-row"><td>↘ drop</td><td class="num">${d.kg ? fmt(d.kg) : 'BW'}</td><td class="num">${d.reps}</td></tr>`).join('')).join('')}
       </tbody></table>
       <div class="muted small" style="margin-top:6px">${top.kg ? `Top set ${setLabel(top)} · volume ${fmt(volumeOf(e.sets))} kg` : `${repsOf(e.sets)} reps total`}</div>
     </section>`;
@@ -315,8 +347,40 @@ function renderSessionDetail() {
   return h;
 }
 
+// ctx 'log' = the workout being logged (key = exercise id); 'edit' = editing a saved session (key = entry index)
+function rowsFor(ctx, key) {
+  return ctx === 'log' ? draft && draft.values[key] : editDraft && editDraft.entries[key] && editDraft.entries[key].rows;
+}
+function rowsChanged(ctx) { if (ctx === 'log') saveDraft(); else if (editDraft) editDraft.dirty = true; }
+
+function setGrid(rows, o) {
+  const k = `data-ctx="${o.ctx}" data-k="${o.key}"`;
+  let h = `<div class="set-grid"><span class="h">Set</span><span class="h">kg</span><span class="h">Reps</span><span class="h">Drop</span>`;
+  rows.forEach((r, i) => {
+    const ls = o.last && o.last.sets[i];
+    const isPr = o.bestKg != null && num(r.kg) != null && num(r.kg) > o.bestKg;
+    h += `<span class="set-no">${i + 1}</span>
+      <input type="text" inputmode="decimal" autocomplete="off" data-field="setrow" ${k} data-i="${i}" data-f="kg"
+        ${o.bestKg != null ? `data-best="${o.bestKg}"` : ''} class="${isPr ? 'pr' : ''}" value="${esc(r.kg)}" placeholder="${ls ? fmt(ls.kg) : 'kg'}" aria-label="Set ${i + 1} weight in kg">
+      <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-field="setrow" ${k} data-i="${i}" data-f="reps"
+        value="${esc(r.reps)}" placeholder="${ls ? ls.reps : o.defReps || 'reps'}" aria-label="Set ${i + 1} reps">
+      <button class="icon drop-btn" data-act="add-drop" ${k} data-i="${i}" aria-label="Add a drop set after set ${i + 1}">↘</button>`;
+    (r.drops || []).forEach((d, j) => {
+      const ld = ls && ls.drops && ls.drops[j];
+      h += `<span class="set-no drop-mark" aria-hidden="true">↘</span>
+        <input type="text" inputmode="decimal" autocomplete="off" class="drop-in" data-field="setrow" ${k} data-i="${i}" data-d="${j}" data-f="kg"
+          value="${esc(d.kg)}" placeholder="${ld ? fmt(ld.kg) : 'kg'}" aria-label="Set ${i + 1} drop ${j + 1} weight in kg">
+        <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" class="drop-in" data-field="setrow" ${k} data-i="${i}" data-d="${j}" data-f="reps"
+          value="${esc(d.reps)}" placeholder="${ld ? ld.reps : 'reps'}" aria-label="Set ${i + 1} drop ${j + 1} reps">
+        <button class="icon del" data-act="del-drop" ${k} data-i="${i}" data-d="${j}" aria-label="Remove this drop set">✕</button>`;
+    });
+  });
+  return h + '</div>';
+}
+
 function draftHasData() {
-  return !!draft && Object.values(draft.values).some((rows) => rows.some((r) => String(r.kg).trim() || String(r.reps).trim()));
+  const filled = (r) => String(r.kg).trim() || String(r.reps).trim();
+  return !!draft && Object.values(draft.values).some((rows) => rows.some((r) => filled(r) || (r.drops || []).some(filled)));
 }
 
 function draftRows(ex) {
@@ -341,18 +405,7 @@ function renderSession() {
     h += `<section class="card">
       <div class="ex-head"><h3>${esc(ex.name)}</h3><span class="target">${ex.sets} × ${ex.reps}</span></div>
       <div class="last">${last ? `Last time (${fmtDate(last.date)}): <b>${last.sets.map(setStr).join(' · ')}</b>` : 'First time: no history yet'}</div>
-      <div class="set-grid">
-        <span class="h">Set</span><span class="h">kg</span><span class="h">Reps</span>
-        ${rows.map((r, i) => {
-          const ls = last && last.sets[i];
-          const isPr = bestKg != null && num(r.kg) != null && num(r.kg) > bestKg;
-          return `<span class="set-no">${i + 1}</span>
-          <input type="text" inputmode="decimal" autocomplete="off" data-field="set" data-ex="${ex.id}" data-i="${i}" data-f="kg"
-            data-best="${bestKg ?? ''}" class="${isPr ? 'pr' : ''}" value="${esc(r.kg)}" placeholder="${ls ? fmt(ls.kg) : 'kg'}" aria-label="Set ${i + 1} weight in kg">
-          <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-field="set" data-ex="${ex.id}" data-i="${i}" data-f="reps"
-            value="${esc(r.reps)}" placeholder="${ls ? ls.reps : ex.reps}" aria-label="Set ${i + 1} reps">`;
-        }).join('')}
-      </div>
+      ${setGrid(rows, { ctx: 'log', key: ex.id, last, bestKg, defReps: ex.reps })}
       <div class="ex-actions">
         ${last ? `<button class="btn small-btn" data-act="copy-last" data-ex="${ex.id}">Copy last time</button>` : ''}
         <button class="btn small-btn" data-act="add-set" data-ex="${ex.id}">+ Set</button>
@@ -362,7 +415,7 @@ function renderSession() {
   h += `<div class="stack" style="margin-top:16px">
     <button class="btn primary block" data-act="save-session">Save workout</button>
     <button class="btn block danger" data-act="discard">Discard</button></div>
-    <p class="muted small" style="margin-top:12px">Grey numbers show last time. Empty sets aren't saved. A weight above your best turns orange.</p>`;
+    <p class="muted small" style="margin-top:12px">Grey numbers show last time. Tap ↘ to add a drop set. Empty sets aren't saved. A weight above your best turns orange.</p>`;
   return h;
 }
 
@@ -377,19 +430,16 @@ function renderProgram() {
         <button class="icon" data-act="day-down" data-day="${d.id}" ${di === state.days.length - 1 ? 'disabled' : ''} aria-label="Move day down">↓</button>
         <button class="icon del" data-act="day-del" data-day="${d.id}" aria-label="Delete day">✕</button>
       </div>`;
+    if (d.exercises.length) h += '<div class="ex-cols" aria-hidden="true"><span>Exercise</span><span>Sets × Reps</span></div>';
     d.exercises.forEach((ex) => {
       h += `<div class="ex-item" data-ex="${ex.id}">
         <div class="handle" data-day="${d.id}" aria-label="Hold and drag to reorder" title="Hold and drag to reorder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div>
-        <div class="ex-body">
-        <input type="text" data-field="ex-name" data-day="${d.id}" data-ex="${ex.id}" value="${esc(ex.name)}" placeholder="Exercise name" aria-label="Exercise name">
-        <div class="nums">
-          <label>Sets <input type="text" inputmode="numeric" pattern="[0-9]*" data-field="ex-sets" data-day="${d.id}" data-ex="${ex.id}" value="${ex.sets}"></label>
-          <span class="times" aria-hidden="true">×</span>
-          <label>Reps <input type="text" inputmode="numeric" pattern="[0-9]*" data-field="ex-reps" data-day="${d.id}" data-ex="${ex.id}" value="${ex.reps}"></label>
-          <span class="spacer"></span>
-          <button class="icon del" data-act="ex-del" data-day="${d.id}" data-ex="${ex.id}" aria-label="Delete exercise">✕</button>
-        </div></div>
+        <input type="text" class="ex-name" data-field="ex-name" data-day="${d.id}" data-ex="${ex.id}" value="${esc(ex.name)}" placeholder="Exercise name" aria-label="Exercise name">
+        <input type="text" class="num-in" inputmode="numeric" pattern="[0-9]*" data-field="ex-sets" data-day="${d.id}" data-ex="${ex.id}" value="${ex.sets}" aria-label="Sets">
+        <span class="times" aria-hidden="true">×</span>
+        <input type="text" class="num-in" inputmode="numeric" pattern="[0-9]*" data-field="ex-reps" data-day="${d.id}" data-ex="${ex.id}" value="${ex.reps}" aria-label="Reps">
+        <button class="icon del" data-act="ex-del" data-day="${d.id}" data-ex="${ex.id}" aria-label="Delete exercise">✕</button>
       </div>`;
     });
     h += `<button class="btn block" data-act="ex-add" data-day="${d.id}" style="margin-top:6px">+ Add exercise</button></section>`;
@@ -703,13 +753,9 @@ const actions = {
     const entries = [];
     let skipped = 0;
     for (const e of editDraft.entries) {
-      const sets = [];
-      for (const r of e.rows) {
-        const kg = num(r.kg), reps = num(r.reps);
-        if (reps != null && reps > 0) sets.push({ kg: Math.max(0, kg ?? 0), reps: Math.round(reps) });
-        else if (kg != null) skipped++;
-      }
-      if (sets.length) entries.push({ name: e.name, sets });
+      const r = rowsToSets(e.rows);
+      skipped += r.skipped;
+      if (r.sets.length) entries.push({ name: e.name, sets: r.sets });
     }
     if (!entries.length) { toast('A session needs at least one set. Use Delete to remove it.'); return; }
     if (skipped && !confirm(`${skipped} set(s) have a weight but no reps and won't be saved. Save anyway?`)) return;
@@ -721,6 +767,24 @@ const actions = {
     toast('Session updated');
   },
   'more-sessions'() { recentLimit += 10; render(); },
+  'recent-filter'(b) { recentFilter = b.dataset.k; recentLimit = 10; render(); },
+  'add-drop'(b) {
+    const rows = rowsFor(b.dataset.ctx, b.dataset.k);
+    const row = rows && rows[b.dataset.i];
+    if (!row) return;
+    (row.drops = row.drops || []).push({ kg: '', reps: '' });
+    rowsChanged(b.dataset.ctx); render();
+    const j = row.drops.length - 1;
+    const input = document.querySelector(`[data-field="setrow"][data-ctx="${b.dataset.ctx}"][data-k="${b.dataset.k}"][data-i="${b.dataset.i}"][data-d="${j}"][data-f="kg"]`);
+    if (input) input.focus();
+  },
+  'del-drop'(b) {
+    const rows = rowsFor(b.dataset.ctx, b.dataset.k);
+    const row = rows && rows[b.dataset.i];
+    if (!row || !row.drops) return;
+    row.drops.splice(Number(b.dataset.d), 1);
+    rowsChanged(b.dataset.ctx); render();
+  },
 
   start(b) {
     const day = findDay(b.dataset.id);
@@ -741,7 +805,7 @@ const actions = {
     const ex = day && day.exercises.find((e) => e.id === b.dataset.ex);
     const last = ex && lastEntry(ex.name);
     if (!last) return;
-    draft.values[ex.id] = last.sets.map((s) => ({ kg: fmt(s.kg), reps: String(s.reps) }));
+    draft.values[ex.id] = setsToRows(last.sets);
     draftRows(ex);
     saveDraft(); render();
   },
@@ -761,16 +825,12 @@ const actions = {
     const entries = [];
     let skipped = 0;
     for (const ex of day.exercises.filter((e) => e.name.trim())) {
-      const sets = [];
-      for (const r of draft.values[ex.id] || []) {
-        const kg = num(r.kg), reps = num(r.reps);
-        if (reps != null && reps > 0) sets.push({ kg: Math.max(0, kg ?? 0), reps: Math.round(reps) });
-        else if (kg != null) skipped++;
-      }
-      if (sets.length) entries.push({ name: ex.name.trim(), sets });
+      const r = rowsToSets(draft.values[ex.id]);
+      skipped += r.skipped;
+      if (r.sets.length) entries.push({ name: ex.name.trim(), sets: r.sets });
     }
     if (!entries.length) { toast('Enter reps for at least one set first.'); return; }
-    if (skipped && !confirm(`${skipped} set(s) have a weight but no reps and won't be saved. Save anyway?`)) return;
+    if (skipped && !confirm(`${skipped} set(s) have a weight but no reps (or no main set) and won't be saved. Save anyway?`)) return;
 
     const prs = entries.filter((e) => {
       const best = bestSet(e.name);
@@ -887,7 +947,11 @@ function sanitize(raw) {
         .filter((e) => e && Array.isArray(e.sets))
         .map((e) => ({
           name: String(e.name || ''),
-          sets: e.sets.map((x) => ({ kg: Math.max(0, Number(x.kg) || 0), reps: Math.max(0, Math.round(Number(x.reps) || 0)) })).filter((x) => x.reps > 0),
+          sets: e.sets.map((x) => {
+            const one = (y) => ({ kg: Math.max(0, Number(y.kg) || 0), reps: Math.max(0, Math.round(Number(y.reps) || 0)) });
+            const drops = (Array.isArray(x.drops) ? x.drops : []).map(one).filter((d) => d.reps > 0);
+            return { ...one(x), ...(drops.length ? { drops } : {}) };
+          }).filter((x) => x.reps > 0),
         }))
         .filter((e) => e.name && e.sets.length),
     }));
@@ -930,23 +994,21 @@ document.addEventListener('input', (e) => {
   const t = e.target;
   const f = t.dataset.field;
   if (!f) return;
-  if (f === 'set' && draft) {
-    const rows = draft.values[t.dataset.ex];
-    if (!rows || !rows[t.dataset.i]) return;
-    rows[t.dataset.i][t.dataset.f] = t.value;
-    saveDraft();
-    if (t.dataset.f === 'kg') {
+  if (f === 'setrow') {
+    const rows = rowsFor(t.dataset.ctx, t.dataset.k);
+    const row = rows && rows[t.dataset.i];
+    if (!row) return;
+    const target = t.dataset.d != null ? row.drops && row.drops[t.dataset.d] : row;
+    if (!target) return;
+    target[t.dataset.f] = t.value;
+    rowsChanged(t.dataset.ctx);
+    if (t.dataset.f === 'kg' && t.dataset.best != null) {
       const best = num(t.dataset.best), kg = num(t.value);
       t.classList.toggle('pr', best != null && kg != null && kg > best);
     }
     return;
   }
   if (f === 'draft-date' && draft) { draft.date = t.value || todayISO(); saveDraft(); return; }
-  if (f === 'edit-set' && editDraft) {
-    const row = editDraft.entries[t.dataset.e]?.rows[t.dataset.i];
-    if (row) { row[t.dataset.f] = t.value; editDraft.dirty = true; }
-    return;
-  }
   if (f === 'edit-date' && editDraft) { if (t.value) { editDraft.date = t.value; editDraft.dirty = true; } return; }
   if (f === 'prog-select') { progName = t.value; render(); return; }
   if (f === 'group-select') { progGroup = t.value; compareId = null; render(); return; }
