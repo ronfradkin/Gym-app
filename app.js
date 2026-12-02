@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 12;
+const APP_VERSION = 13;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -166,6 +166,7 @@ function bestSet(name) {
 let state = loadState();
 let draft = loadDraft();
 let tab = 'log';
+let editDraft = null; // { sessionId, date, entries: [{ name, rows: [{ kg, reps }] }] } while editing a saved session
 let viewSessionId = null; // recent session opened from the Log list
 let recentLimit = 10;
 let showDayList = false; // true when the user backed out of an in-progress workout
@@ -181,7 +182,8 @@ let wMetric = 'volume';
 function render() {
   document.querySelectorAll('nav.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   const view = $('#view');
-  if (viewSessionId) view.innerHTML = renderSessionDetail();
+  if (viewSessionId && editDraft && editDraft.sessionId === viewSessionId) view.innerHTML = renderSessionEdit();
+  else if (viewSessionId) view.innerHTML = renderSessionDetail();
   else if (tab === 'log') view.innerHTML = draft && !showDayList ? renderSession() : renderLogHome();
   else if (tab === 'program') view.innerHTML = renderProgram();
   else if (tab === 'progress') view.innerHTML = renderProgress();
@@ -245,13 +247,52 @@ function renderLogHome() {
   return h;
 }
 
+function startEdit(s) {
+  const entries = s.entries.map((e) => ({ name: e.name, rows: e.sets.map((x) => ({ kg: x.kg ? fmt(x.kg) : '', reps: String(x.reps) })) }));
+  // Offer the day's other exercises too, in case a whole exercise was forgotten.
+  const day = findDay(s.dayId);
+  if (day) {
+    for (const ex of day.exercises) {
+      if (!ex.name.trim() || entries.some((e) => norm(e.name) === norm(ex.name))) continue;
+      entries.push({ name: ex.name.trim(), notLogged: true, rows: Array.from({ length: ex.sets }, () => ({ kg: '', reps: '' })) });
+    }
+  }
+  editDraft = { sessionId: s.id, date: s.date, entries, dirty: false };
+}
+
+function renderSessionEdit() {
+  const s = state.sessions.find((x) => x.id === editDraft.sessionId);
+  let h = `<button class="back" data-act="cancel-edit">‹ Cancel</button>
+    <div class="muted small" style="font-weight:600;text-transform:uppercase;letter-spacing:.05em">Editing session</div>
+    <div class="session-head"><h1>${esc(s.dayName)}</h1>
+    <input type="date" data-field="edit-date" value="${esc(editDraft.date)}" aria-label="Session date"></div>`;
+  editDraft.entries.forEach((e, ei) => {
+    h += `<section class="card">
+      <div class="ex-head"><h3>${esc(e.name)}</h3>${e.notLogged ? '<span class="target">not logged</span>' : ''}</div>
+      <div class="set-grid" style="margin-top:10px">
+        <span class="h">Set</span><span class="h">kg</span><span class="h">Reps</span>
+        ${e.rows.map((r, i) => `<span class="set-no">${i + 1}</span>
+          <input type="text" inputmode="decimal" autocomplete="off" data-field="edit-set" data-e="${ei}" data-i="${i}" data-f="kg" value="${esc(r.kg)}" placeholder="kg" aria-label="Set ${i + 1} weight in kg">
+          <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" data-field="edit-set" data-e="${ei}" data-i="${i}" data-f="reps" value="${esc(r.reps)}" placeholder="reps" aria-label="Set ${i + 1} reps">`).join('')}
+      </div>
+      <div class="ex-actions"><button class="btn small-btn" data-act="edit-add-set" data-e="${ei}">+ Set</button></div>
+    </section>`;
+  });
+  h += `<div class="stack" style="margin-top:16px">
+    <button class="btn primary block" data-act="save-edit">Save changes</button>
+    <button class="btn block" data-act="cancel-edit">Cancel</button></div>
+    <p class="muted small" style="margin-top:12px">To remove a set, clear its reps. Empty sets aren't saved.</p>`;
+  return h;
+}
+
 function renderSessionDetail() {
   const s = state.sessions.find((x) => x.id === viewSessionId);
   if (!s) { viewSessionId = null; return draft && !showDayList ? renderSession() : renderLogHome(); }
   const totalSets = s.entries.reduce((t, e) => t + e.sets.length, 0);
   const totalVol = s.entries.reduce((t, e) => t + volumeOf(e.sets), 0);
-  let h = `<button class="back" data-act="close-session">‹ Workouts</button>
-    <h1 style="margin-top:0">${esc(s.dayName)}</h1>
+  let h = `<button class="back" data-act="close-session">‹ Back</button>
+    <div class="session-head"><h1>${esc(s.dayName)}</h1>
+      <button class="btn small-btn" data-act="edit-session" data-id="${s.id}">Edit</button></div>
     <div class="tiles">
       <div class="tile"><div class="k">Date</div><div class="v">${fmtDate(s.date)}</div><div class="d">${new Date(s.date + 'T12:00').toLocaleDateString('en-GB', { weekday: 'long' })}</div></div>
       <div class="tile"><div class="k">Sets</div><div class="v">${totalSets}</div><div class="d">${s.entries.length} exercises</div></div>
@@ -269,7 +310,8 @@ function renderSessionDetail() {
       <div class="muted small" style="margin-top:6px">${top.kg ? `Top set ${setLabel(top)} · volume ${fmt(volumeOf(e.sets))} kg` : `${repsOf(e.sets)} reps total`}</div>
     </section>`;
   }
-  h += `<button class="btn block danger" data-act="del-session" data-id="${s.id}">Delete this session</button>`;
+  h += `<div class="stack"><button class="btn block" data-act="edit-session" data-id="${s.id}">Edit session</button>
+    <button class="btn block danger" data-act="del-session" data-id="${s.id}">Delete this session</button></div>`;
   return h;
 }
 
@@ -639,9 +681,45 @@ function focusLast(selector) {
 }
 
 const actions = {
-  tab(b) { tab = b.dataset.tab; viewSessionId = null; render(); window.scrollTo(0, 0); },
+  tab(b) { tab = b.dataset.tab; viewSessionId = null; editDraft = null; render(); window.scrollTo(0, 0); },
   'view-session'(b) { viewSessionId = b.dataset.id; enterSub(); },
-  'close-session'() { viewSessionId = null; render(); window.scrollTo(0, 0); slideIn(-1); },
+  'close-session'() { viewSessionId = null; editDraft = null; render(); window.scrollTo(0, 0); slideIn(-1); },
+  'edit-session'(b) {
+    const s = state.sessions.find((x) => x.id === b.dataset.id);
+    if (!s) return;
+    startEdit(s); render(); window.scrollTo(0, 0); slideIn(1);
+  },
+  'edit-add-set'(b) {
+    editDraft.entries[b.dataset.e].rows.push({ kg: '', reps: '' });
+    editDraft.dirty = true; render();
+  },
+  'cancel-edit'() {
+    if (editDraft && editDraft.dirty && !confirm('Discard your changes to this session?')) return;
+    editDraft = null; render(); window.scrollTo(0, 0); slideIn(-1);
+  },
+  'save-edit'() {
+    const s = state.sessions.find((x) => x.id === editDraft.sessionId);
+    if (!s) { editDraft = null; render(); return; }
+    const entries = [];
+    let skipped = 0;
+    for (const e of editDraft.entries) {
+      const sets = [];
+      for (const r of e.rows) {
+        const kg = num(r.kg), reps = num(r.reps);
+        if (reps != null && reps > 0) sets.push({ kg: Math.max(0, kg ?? 0), reps: Math.round(reps) });
+        else if (kg != null) skipped++;
+      }
+      if (sets.length) entries.push({ name: e.name, sets });
+    }
+    if (!entries.length) { toast('A session needs at least one set. Use Delete to remove it.'); return; }
+    if (skipped && !confirm(`${skipped} set(s) have a weight but no reps and won't be saved. Save anyway?`)) return;
+    s.entries = entries;
+    s.date = editDraft.date || s.date;
+    persist();
+    editDraft = null;
+    render(); window.scrollTo(0, 0);
+    toast('Session updated');
+  },
   'more-sessions'() { recentLimit += 10; render(); },
 
   start(b) {
@@ -864,6 +942,12 @@ document.addEventListener('input', (e) => {
     return;
   }
   if (f === 'draft-date' && draft) { draft.date = t.value || todayISO(); saveDraft(); return; }
+  if (f === 'edit-set' && editDraft) {
+    const row = editDraft.entries[t.dataset.e]?.rows[t.dataset.i];
+    if (row) { row[t.dataset.f] = t.value; editDraft.dirty = true; }
+    return;
+  }
+  if (f === 'edit-date' && editDraft) { if (t.value) { editDraft.date = t.value; editDraft.dirty = true; } return; }
   if (f === 'prog-select') { progName = t.value; render(); return; }
   if (f === 'group-select') { progGroup = t.value; compareId = null; render(); return; }
 
@@ -1004,7 +1088,8 @@ function canGoBack() {
   return viewSessionId != null || (tab === 'log' && draft != null && !showDayList);
 }
 function goBack() {
-  if (viewSessionId != null) actions['close-session']();
+  if (editDraft) actions['cancel-edit']();
+  else if (viewSessionId != null) actions['close-session']();
   else if (canGoBack()) actions.back();
 }
 
