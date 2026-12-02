@@ -2,7 +2,7 @@
 
 /* ---------- Storage & helpers ---------- */
 
-const APP_VERSION = 14;
+const APP_VERSION = 15;
 const KEY = 'wt.data.v1';
 const DRAFT_KEY = 'wt.draft.v1';
 
@@ -271,11 +271,11 @@ function renderLogHome() {
     h += '<div class="card"><ul class="list">';
     h += shown.slice(0, recentLimit).map((s) => {
       const sets = s.entries.reduce((t, e) => t + e.sets.length, 0);
-      return `<li><button class="grow session-link" data-act="view-session" data-id="${s.id}">
+      return `<li class="swipe"><button class="swipe-del" data-act="del-session" data-id="${s.id}" tabindex="-1">Delete</button>
+        <button class="swipe-content session-link" data-act="view-session" data-id="${s.id}">
           <span><b>${esc(s.dayName)}</b> <span class="muted small">· ${fmtDate(s.date, true)}</span>
           <span class="muted small" style="display:block">${s.entries.length} exercises · ${sets} sets</span></span>
-          <span class="go">›</span></button>
-        <button class="icon del" data-act="del-session" data-id="${s.id}" aria-label="Delete session">✕</button></li>`;
+          <span class="go">›</span></button></li>`;
     }).join('');
     h += '</ul></div>';
     if (shown.length > recentLimit) h += '<button class="btn block" data-act="more-sessions">Show older sessions</button>';
@@ -367,12 +367,13 @@ function setGrid(rows, o) {
       <button class="icon drop-btn" data-act="add-drop" ${k} data-i="${i}" aria-label="Add a drop set after set ${i + 1}">↘</button>`;
     (r.drops || []).forEach((d, j) => {
       const ld = ls && ls.drops && ls.drops[j];
-      h += `<span class="set-no drop-mark" aria-hidden="true">↘</span>
+      h += `<div class="swipe drop-swipe"><button class="swipe-del" data-act="del-drop" ${k} data-i="${i}" data-d="${j}" tabindex="-1">Delete</button>
+        <div class="swipe-content drop-grid"><span class="set-no drop-mark" aria-hidden="true">↘</span>
         <input type="text" inputmode="decimal" autocomplete="off" class="drop-in" data-field="setrow" ${k} data-i="${i}" data-d="${j}" data-f="kg"
           value="${esc(d.kg)}" placeholder="${ld ? fmt(ld.kg) : 'kg'}" aria-label="Set ${i + 1} drop ${j + 1} weight in kg">
         <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" class="drop-in" data-field="setrow" ${k} data-i="${i}" data-d="${j}" data-f="reps"
           value="${esc(d.reps)}" placeholder="${ld ? ld.reps : 'reps'}" aria-label="Set ${i + 1} drop ${j + 1} reps">
-        <button class="icon del" data-act="del-drop" ${k} data-i="${i}" data-d="${j}" aria-label="Remove this drop set">✕</button>`;
+        <span></span></div></div>`;
     });
   });
   return h + '</div>';
@@ -422,25 +423,28 @@ function renderSession() {
 function renderProgram() {
   let h = '<h1>Program</h1>';
   if (!state.days.length) h += '<p class="muted">Add a workout day (e.g. Push, Pull, Legs), then add its exercises.</p>';
+  else h += '<p class="muted small" style="margin-top:-8px">Hold ☰ to reorder. Swipe left on an exercise or day to delete it.</p>';
   state.days.forEach((d, di) => {
     h += `<section class="card">
-      <div class="day-head">
+      <div class="swipe day-swipe">
+      <button class="swipe-del" data-act="day-del" data-day="${d.id}" tabindex="-1">Delete</button>
+      <div class="swipe-content day-head">
         <input type="text" data-field="day-name" data-day="${d.id}" value="${esc(d.name)}" placeholder="Day name" aria-label="Day name">
         <button class="icon" data-act="day-up" data-day="${d.id}" ${di === 0 ? 'disabled' : ''} aria-label="Move day up">↑</button>
         <button class="icon" data-act="day-down" data-day="${d.id}" ${di === state.days.length - 1 ? 'disabled' : ''} aria-label="Move day down">↓</button>
-        <button class="icon del" data-act="day-del" data-day="${d.id}" aria-label="Delete day">✕</button>
-      </div>`;
+      </div></div>`;
     if (d.exercises.length) h += '<div class="ex-cols" aria-hidden="true"><span>Exercise</span><span>Sets × Reps</span></div>';
     d.exercises.forEach((ex) => {
-      h += `<div class="ex-item" data-ex="${ex.id}">
+      h += `<div class="ex-item swipe" data-ex="${ex.id}">
+        <button class="swipe-del" data-act="ex-del" data-day="${d.id}" data-ex="${ex.id}" tabindex="-1">Delete</button>
+        <div class="swipe-content ex-row">
         <div class="handle" data-day="${d.id}" aria-label="Hold and drag to reorder" title="Hold and drag to reorder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div>
         <input type="text" class="ex-name" data-field="ex-name" data-day="${d.id}" data-ex="${ex.id}" value="${esc(ex.name)}" placeholder="Exercise name" aria-label="Exercise name">
         <input type="text" class="num-in" inputmode="numeric" pattern="[0-9]*" data-field="ex-sets" data-day="${d.id}" data-ex="${ex.id}" value="${ex.sets}" aria-label="Sets">
         <span class="times" aria-hidden="true">×</span>
         <input type="text" class="num-in" inputmode="numeric" pattern="[0-9]*" data-field="ex-reps" data-day="${d.id}" data-ex="${ex.id}" value="${ex.reps}" aria-label="Reps">
-        <button class="icon del" data-act="ex-del" data-day="${d.id}" data-ex="${ex.id}" aria-label="Delete exercise">✕</button>
-      </div>`;
+      </div></div>`;
     });
     h += `<button class="btn block" data-act="ex-add" data-day="${d.id}" style="margin-top:6px">+ Add exercise</button></section>`;
   });
@@ -875,7 +879,6 @@ const actions = {
   'ex-del'(b) {
     const d = findDay(b.dataset.day);
     const ex = d.exercises.find((e) => e.id === b.dataset.ex);
-    if (ex.name.trim() && !confirm(`Remove ${ex.name} from ${d.name || 'this day'}? Its history is kept.`)) return;
     touchDay(d);
     d.exercises = d.exercises.filter((e) => e !== ex);
     persist(); render();
@@ -1129,6 +1132,87 @@ function dragEnd(e) {
 document.addEventListener('pointerup', dragEnd);
 document.addEventListener('pointercancel', dragEnd);
 
+/* ---------- Swipe left to delete (iPhone style) ---------- */
+
+const DEL_W = 88;
+let rowSwipe = null;
+let openRow = null;
+
+function closeOpenRow(except) {
+  if (openRow && openRow !== except) {
+    openRow.classList.remove('open');
+    const c = openRow.querySelector(':scope > .swipe-content');
+    if (c) c.style.transform = '';
+    openRow = null;
+  }
+}
+
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1) return;
+  const row = e.target.closest('.swipe');
+  if (!row || e.target.closest('.handle') || e.target.closest('.swipe-del')) {
+    if (!row && !e.target.closest('.swipe-del')) closeOpenRow();
+    return;
+  }
+  closeOpenRow(row);
+  const t = e.touches[0];
+  rowSwipe = { row, content: row.querySelector(':scope > .swipe-content'), x: t.clientX, y: t.clientY, time: Date.now(),
+    base: row.classList.contains('open') ? -DEL_W : 0, dx: 0, active: false };
+}, { passive: true });
+
+document.addEventListener('touchmove', (e) => {
+  if (!rowSwipe) return;
+  const t = e.touches[0];
+  const dx = t.clientX - rowSwipe.x, dy = t.clientY - rowSwipe.y;
+  if (!rowSwipe.active) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { rowSwipe = null; return; }
+    // Closed rows open with a left swipe; an open row can also be pushed back to the right.
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2 && (dx < 0 || rowSwipe.base < 0)) {
+      rowSwipe.active = true;
+      rowSwipe.row.classList.add('swiping');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    } else return;
+  }
+  e.preventDefault();
+  const w = rowSwipe.row.offsetWidth;
+  let x = rowSwipe.base + dx;
+  if (x > 0) x = 0;
+  if (x < -w) x = -w;
+  rowSwipe.dx = dx;
+  rowSwipe.content.style.transform = `translateX(${x}px)`;
+}, { passive: false });
+
+function endRowSwipe() {
+  if (!rowSwipe) return;
+  const rs = rowSwipe; rowSwipe = null;
+  if (!rs.active) return;
+  rs.row.classList.remove('swiping');
+  const w = rs.row.offsetWidth;
+  const x = Math.min(0, rs.base + rs.dx);
+  const speed = rs.dx / Math.max(1, Date.now() - rs.time); // px per ms, negative = left
+  if (x < -w * 0.6) {
+    // Long swipe: delete straight away, like Mail.
+    rs.content.style.transform = `translateX(${-w}px)`;
+    const btn = rs.row.querySelector(':scope > .swipe-del');
+    setTimeout(() => { rs.content.style.transform = ''; rs.row.classList.remove('open'); openRow = null; btn && btn.click(); }, 180);
+    return;
+  }
+  const open = x < -DEL_W / 2 || (speed < -0.4 && rs.dx < -20);
+  rs.content.style.transform = '';
+  rs.row.classList.toggle('open', open);
+  openRow = open ? rs.row : null;
+}
+document.addEventListener('touchend', endRowSwipe);
+document.addEventListener('touchcancel', endRowSwipe);
+
+// While a row is open, a tap anywhere else just closes it (as on iPhone).
+document.addEventListener('click', (e) => {
+  if (!openRow) return;
+  if (e.target.closest('.swipe-del') && openRow.contains(e.target)) return;
+  e.preventDefault(); e.stopPropagation();
+  closeOpenRow();
+}, true);
+
 /* ---------- Navigation: animations, swipe back, history ---------- */
 
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
@@ -1166,6 +1250,7 @@ document.addEventListener('touchstart', (e) => {
   const t = e.touches[0];
   // In Safari (not installed) the browser owns the very edge for its own back swipe.
   if (t.clientX > window.innerWidth * 0.4 || (!standalone && t.clientX < 24)) return;
+  if (e.target.closest('.swipe.open, .swipe-del')) return;
   swipe = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false };
 }, { passive: true });
 
